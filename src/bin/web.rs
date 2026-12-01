@@ -56,7 +56,7 @@ async fn main() {
         .route("/api/solve", get(solve))
         .fallback_service(ServeDir::new("static"));
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await.unwrap();
-    println!("Serving on http://127.0.0.1:3000");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:4000").await.unwrap();
+    println!("Serving on http://127.0.0.1:4000");
     axum::serve(listener, app).await.unwrap();
 }
