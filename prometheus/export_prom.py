@@ -37,7 +37,7 @@ args = parser.parse_args()
 slug = args.track.lower()
 
 with open(f'data/{slug}_lap_telemetry.csv') as infile:
-    with open(f'prometheus/{slug}_lap_telemetry.prom', 'w') as outfile:
+    with open(f'prometheus/prom_files/{slug}_lap_telemetry.prom', 'w') as outfile:
         for line in infile:
             metrics = get_metrics(line.rstrip())
             for metric in metrics:
