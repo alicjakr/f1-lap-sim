@@ -16,3 +16,9 @@ scrape_configs:
         labels:
           app: "prometheus"
     scrape_native_histograms: true
+
+  - job_name: "live-scrape"
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+    scrape_interval: 1s
+    # scrape_timeout: 0.5s

@@ -2,6 +2,7 @@ networks:
   prometheus:
     name: prometheus
     driver: bridge
+volumes: { grafana-storage: }
 services:
   prometheus:
     image: prom/prometheus:latest
@@ -22,6 +23,9 @@ services:
       - GF_AUTH_BASIC_ENABLED=false
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_DASHBOARDS_MIN_REFRESH_INTERVAL=500ms
+    volumes:
+      - grafana-storage:/var/lib/grafana
   grafana-dashboards:
     image: alpine:latest
     depends_on:
@@ -35,6 +39,7 @@ services:
         sleep 5s
         cd /grafana
         curl --request POST http://host.docker.internal:3000/api/datasources --header 'Content-Type: application/json' -d @datasources.json
-        curl --request POST http://host.docker.internal:3000/api/dashboards/db --header 'Content-Type: application/json' -d @dashboard.json"
+        curl --request POST http://host.docker.internal:3000/apis/dashboard.grafana.app/v2/namespaces/default/dashboards --header 'Content-Type: application/json' -d @dashboards/historical-comp.json
+        curl --request POST http://host.docker.internal:3000/apis/dashboard.grafana.app/v2/namespaces/default/dashboards --header 'Content-Type: application/json' -d @dashboards/live-data.json"
     networks:
       - prometheus
