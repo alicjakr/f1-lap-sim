@@ -1295,6 +1295,7 @@ mod derivative_tests {
     //! deviation and deployment, varying DRS). Ipopt's own derivative_test checks the same
     //! thing but only when someone remembers to switch it on and read the output.
     use super::*;
+    use crate::api::MASS_KG;
 
     const N: usize = 14;
 
@@ -1311,8 +1312,8 @@ mod derivative_tests {
             c_l: 0.006,
             c_d: 0.0015,
             c_d_drs: 0.0013,
-            p_ice: 625_000.0 / 734.0,
-            p_mguk: 120_000.0 / 734.0,
+            p_ice: 625_000.0 / MASS_KG,
+            p_mguk: 120_000.0 / MASS_KG,
         };
         let mut st = 7u64;
         let curvature: Vec<f64> = (0..N)

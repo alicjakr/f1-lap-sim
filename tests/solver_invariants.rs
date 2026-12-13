@@ -5,6 +5,7 @@
 mod common;
 
 use common::{car, circle_curvature, ellipse_usage, steady_state_x, G};
+use f1_lap_sim::api::ERS_BUDGET_J_PER_KG;
 use f1_lap_sim::optimal::{solve_min_time, solve_racing_line, SolveInputs};
 
 /// Radius tight enough that the corner is grip-limited rather than power-limited:
@@ -140,7 +141,7 @@ fn energy_budget_orders_the_lap_times() {
     };
 
     let none = solve(Some(0.0));
-    let real = solve(Some(4_000_000.0 / 734.0));
+    let real = solve(Some(ERS_BUDGET_J_PER_KG));
     let unlimited = solve(None);
 
     assert!(real <= none + 1e-6, "a real budget ({real:.4}s) was slower than no budget ({none:.4}s)");

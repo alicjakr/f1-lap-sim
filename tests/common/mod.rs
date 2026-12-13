@@ -4,6 +4,7 @@
 //! has no real circuits; more importantly, a synthetic track has an answer that can be
 //! computed independently of the solver, which a real one does not.
 
+use f1_lap_sim::api::MASS_KG;
 use f1_lap_sim::solver::CarParams;
 
 pub const G: f64 = 9.81; // must match the solver's own constant
@@ -18,8 +19,8 @@ pub fn car() -> CarParams {
         c_l: 0.006,
         c_d: 0.0015,
         c_d_drs: 0.0015 * 0.88,
-        p_ice: 625_000.0 / 734.0,
-        p_mguk: 120_000.0 / 734.0,
+        p_ice: 625_000.0 / MASS_KG,
+        p_mguk: 120_000.0 / MASS_KG,
     }
 }
 
