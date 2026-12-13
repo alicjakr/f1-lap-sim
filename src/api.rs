@@ -19,15 +19,21 @@ const MED_DOWNFORCE: (f64, f64) = (0.0029, 0.0010);
 const LOW_DOWNFORCE: (f64, f64) = (0.0024, 0.00082);
 const DRS_DRAG_REDUCTION: f64 = 0.88;
 
-// 2018 power unit, per unit mass (734 kg): a ~625 kW ICE that runs all lap, plus a 120 kW
+/// The car's mass, kg: the 2018 minimum car-plus-driver weight, no fuel to speak of (a
+/// qualifying lap). Everything per unit mass in the solvers divides by this, and vehicle.rs
+/// multiplies by it to turn a per-newton tyre slope into a per-(m/s^2) one, so it lives in one
+/// place. (TUM's parameter set uses 733; their figures are converted, not copied.)
+pub const MASS_KG: f64 = 734.0;
+
+// 2018 power unit, per unit mass (MASS_KG): a ~625 kW ICE that runs all lap, plus a 120 kW
 // MGU-K that draws from an energy store the regulations limit to 4 MJ of deployment per
 // lap -- about 33 s at full power, not the whole lap. Harvesting isn't modelled: the lap
 // simply starts with its budget. Together these are the 1015 W/kg this used to treat as
 // continuously available, which flattered every lap time by roughly the MGU-K's whole
 // contribution.
-const P_ICE: f64 = 625_000.0 / 734.0;
-const P_MGUK: f64 = 120_000.0 / 734.0;
-pub const ERS_BUDGET_J_PER_KG: f64 = 4_000_000.0 / 734.0;
+const P_ICE: f64 = 625_000.0 / MASS_KG;
+const P_MGUK: f64 = 120_000.0 / MASS_KG;
+pub const ERS_BUDGET_J_PER_KG: f64 = 4_000_000.0 / MASS_KG;
 
 // Real 2018 qualifying pole time per track, in seconds: the outright fastest lap in Q by
 // any driver (session.laps.pick_fastest()), fetched once via FastF1. A historical fact
