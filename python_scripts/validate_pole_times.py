@@ -33,12 +33,16 @@ them without a network call. This script is the authority; if the two disagree, 
 is the stale one.
 
 Every run appends one row per track to results/validation_log.csv, so a later run can be
-compared against earlier ones per track instead of only by the summary means.
+compared against earlier ones per track instead of only by the summary means. The `solver`
+column says which racing-line formulation made the row ("node_offset" is optimal.rs's one
+free offset per node; "spline12" is spline_line.rs with 12 m knots), so rows from different
+solvers can sit in one table and be compared with a pivot on `solver`.
 
 Usage:
   python validate_pole_times.py                  # all 21 tracks
   python validate_pole_times.py --track monaco   # just one
   python validate_pole_times.py --no-log         # don't record the run
+  python validate_pole_times.py --solver spline  # B-spline offset racing line (12 m knots)
 
 Requires a built release binary (cargo build --release) and each track's
 data/<slug>_track_geometry.csv / data/<slug>_track_boundaries.csv to already exist.
@@ -92,10 +96,13 @@ LOG_PATH = Path("results/validation_log.csv")
 LOG_COLUMNS = [
     "run_utc", "commit", "dirty", "spacing_m", "track",
     "fixed_line_s", "racing_line_s", "real_pole_s", "fixed_gap_pct", "racing_gap_pct",
+    "solver",
 ]
 SPACING_M = 5.0
 LAP_TIME_RE = re.compile(r"Lap time \(racing line\): (\d+):(\d+\.\d+)")
 FIXED_LINE_RE = re.compile(r"Fixed-line optimal lap time for comparison: (\d+\.\d+)s")
+SPLINE_RE = re.compile(r"Lap time \(spline racing line, [\d.]+ m knots\): (\d+\.\d+)s")
+OPTIMAL_RE = re.compile(r"Lap time \(optimal, objective value\): (\d+):(\d+\.\d+)")
 
 
 def real_pole_seconds(event_name: str) -> float:
@@ -104,6 +111,17 @@ def real_pole_seconds(event_name: str) -> float:
     if session.event["EventName"] != event_name:
         raise ValueError(f"{event_name!r} resolved to {session.event['EventName']!r} -- check the name")
     return session.laps.pick_fastest()["LapTime"].total_seconds()
+
+
+def spline_seconds(slug: str, knot_m: float) -> tuple[float, float]:
+    """(racing, fixed) for the spline solver. splineline does not print the fixed line, so
+    that comes from a second run in optimal mode."""
+    run = lambda *args: subprocess.run([str(BINARY), slug, *args], capture_output=True, text=True, check=True).stdout
+    racing = SPLINE_RE.search(run("splineline", str(SPACING_M), f"{knot_m:g}"))
+    fixed = OPTIMAL_RE.search(run("optimal", str(SPACING_M)))
+    if not racing or not fixed:
+        raise ValueError(f"{slug}: couldn't find both lap times in the solver output")
+    return float(racing.group(1)), int(fixed.group(1)) * 60 + float(fixed.group(2))
 
 
 def solver_seconds(slug: str) -> tuple[float, float]:
@@ -135,11 +153,16 @@ def git_state() -> tuple[str, bool]:
         return "unknown", True
 
 
-def append_log(rows, run_utc: str, commit: str, dirty: bool) -> None:
+def append_log(rows, run_utc: str, commit: str, dirty: bool, solver: str) -> None:
     """One row per track. Rows sharing a run_utc are one run, so a --track run is
     distinguishable from a full sweep by counting them."""
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     is_new = not LOG_PATH.exists()
+    if not is_new:
+        with LOG_PATH.open(newline="") as handle:
+            header = next(csv.reader(handle))
+        if header != LOG_COLUMNS:
+            raise SystemExit(f"{LOG_PATH} has columns {header}, expected {LOG_COLUMNS} -- migrate it first")
     # newline="" is csv's required open mode; lineterminator pins LF so this tracked file
     # does not land CRLF in the repo on a platform whose default differs.
     with LOG_PATH.open("a", newline="") as handle:
@@ -150,13 +173,16 @@ def append_log(rows, run_utc: str, commit: str, dirty: bool) -> None:
             writer.writerow([
                 run_utc, commit, int(dirty), SPACING_M, slug,
                 f"{fixed:.3f}", f"{racing:.3f}", f"{real:.3f}",
-                f"{fixed_pct:.2f}", f"{racing_pct:.2f}",
+                f"{fixed_pct:.2f}", f"{racing_pct:.2f}", solver,
             ])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--track", choices=sorted(TRACKS), help="Check just one track (default: all)")
+    parser.add_argument("--solver", choices=["node_offset", "spline"], default="node_offset",
+                        help="racing-line formulation (default: node_offset, optimal.rs)")
+    parser.add_argument("--knot", type=float, default=12.0, help="spline knot spacing in m (--solver spline)")
     parser.add_argument("--no-log", action="store_true",
                         help=f"Print the table without appending to {LOG_PATH}")
     args = parser.parse_args()
@@ -169,7 +195,7 @@ def main():
     rows = []
     for slug, event_name in tracks.items():
         real = real_pole_seconds(event_name)
-        racing, fixed = solver_seconds(slug)
+        racing, fixed = spline_seconds(slug, args.knot) if args.solver == "spline" else solver_seconds(slug)
         rows.append((slug, fixed, racing, real,
                      (fixed - real) / real * 100, (racing - real) / real * 100))
 
@@ -189,7 +215,8 @@ def main():
     if args.no_log:
         return
     commit, dirty = git_state()
-    append_log(rows, run_utc, commit, dirty)
+    label = "node_offset" if args.solver == "node_offset" else f"spline{args.knot:g}"
+    append_log(rows, run_utc, commit, dirty, label)
     print(f"\nAppended {len(rows)} row(s) to {LOG_PATH} (commit {commit}"
           + (", working tree dirty)" if dirty else ")"))
 
