@@ -5,3 +5,4 @@ scipy==1.18.0
 matplotlib==3.11.0
 requests==2.34.2
 prometheus_client==0.26.0
+casadi==3.8.2
