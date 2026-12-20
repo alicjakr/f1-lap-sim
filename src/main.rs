@@ -135,5 +135,46 @@ fn main() {
         return;
     }
 
+    if mode == "bicycle" {
+        // Single-track model on the spline line: <track> bicycle <spacing> [knot m] [pin m].
+        // Experiment switches: BIKE_AWD=1 lets the front axle drive; NO_DRS=1 ignores DRS zones
+        // (the CasADi prototype has none, so it is the like-for-like comparison).
+        let knot: f64 = env::args().nth(4).and_then(|s| s.parse().ok()).unwrap_or(12.0);
+        let (bound_s, mut n_left, mut n_right) =
+            track::load_boundaries(Path::new(&format!("data/{}_track_boundaries.csv", track_slug))).unwrap();
+        if let Some(pin) = env::args().nth(5).and_then(|s| s.parse::<f64>().ok()) {
+            n_left.iter_mut().for_each(|v| *v = v.min(pin));
+            n_right.iter_mut().for_each(|v| *v = v.max(-pin));
+        }
+        let (coarse_curvature, coarse_ds) = optimal::coarsen_periodic(&curvature, ds, spacing);
+        let omega_max = api::steering_rate_limit(&track_slug, &coarse_curvature, coarse_ds);
+        let no_drs = env::var("NO_DRS").is_ok();
+        let inputs = optimal::SolveInputs {
+            curvature: &curvature,
+            full_ds: ds,
+            params: &parameters,
+            spacing,
+            drs_s: if no_drs { &[] } else { &drs_s },
+            drs_open: if no_drs { &[] } else { &drs_open },
+            omega_max,
+            ers_budget: Some(api::ERS_BUDGET_J_PER_KG),
+        };
+        let cfg = f1_lap_sim::bicycle::BicycleConfig {
+            knot_spacing: knot,
+            awd: env::var("BIKE_AWD").is_ok(),
+            ..Default::default()
+        };
+        let sol = f1_lap_sim::bicycle::solve_bicycle(&inputs, &bound_s, &n_left, &n_right, &cfg)
+            .unwrap_or_else(|e| panic!("{}", e));
+        let max = |v: &[f64]| v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+        println!("Lap time (bicycle, {} m knots): {:.3}s", knot, sol.lap_time);
+        println!(
+            "peak slip F/R {:.1}/{:.1} deg, steer rate {:.2} of {} rad/s, max |n| {:.2} m, max |vy| {:.2} m/s",
+            max(&sol.alpha_front).to_degrees(), max(&sol.alpha_rear).to_degrees(),
+            max(&sol.steer_rate), cfg.steer_rate, max(&sol.n_profile), max(&sol.vy)
+        );
+        return;
+    }
+
     panic!("unrecognized mode {:?} -- expected \"optimal\" or \"racingline\"", mode);
 }

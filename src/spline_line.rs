@@ -25,7 +25,6 @@
 // differences.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use ipopt::*;
 
@@ -34,139 +33,10 @@ use crate::optimal::{
     RacingLineSolution, SolveInputs,
 };
 use crate::solver::{backward_pass, corner_speed_limits, forward_pass, top_speed_drs, CarParams};
+use crate::jet::{Jet, K};
 use crate::track::{bspline_basis, bspline_basis_d1, bspline_basis_d2};
 
 const G: f64 = 9.81;
-const K: usize = 7; // most variables any one row touches
-
-// ---------------------------------------------------------------------------------------
-// Second-order forward-mode automatic differentiation over up to K local variables.
-// ---------------------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct Jet {
-    v: f64,
-    g: [f64; K],
-    h: [[f64; K]; K],
-}
-
-impl Jet {
-    fn constant(v: f64) -> Jet {
-        Jet { v, g: [0.0; K], h: [[0.0; K]; K] }
-    }
-
-    fn var(v: f64, idx: usize) -> Jet {
-        let mut j = Jet::constant(v);
-        j.g[idx] = 1.0;
-        j
-    }
-
-    /// f(self) given f, f' and f'' evaluated at self.v.
-    fn compose(self, f0: f64, f1: f64, f2: f64) -> Jet {
-        let mut out = Jet::constant(f0);
-        for p in 0..K {
-            out.g[p] = f1 * self.g[p];
-            for q in 0..K {
-                out.h[p][q] = f1 * self.h[p][q] + f2 * self.g[p] * self.g[q];
-            }
-        }
-        out
-    }
-
-    fn sqrt(self) -> Jet {
-        let s = self.v.sqrt();
-        self.compose(s, 0.5 / s, -0.25 / (s * self.v))
-    }
-
-    fn recip(self) -> Jet {
-        let r = 1.0 / self.v;
-        self.compose(r, -r * r, 2.0 * r * r * r)
-    }
-}
-
-impl Add for Jet {
-    type Output = Jet;
-    fn add(self, o: Jet) -> Jet {
-        let mut r = self;
-        r.v += o.v;
-        for p in 0..K {
-            r.g[p] += o.g[p];
-            for q in 0..K {
-                r.h[p][q] += o.h[p][q];
-            }
-        }
-        r
-    }
-}
-
-impl Sub for Jet {
-    type Output = Jet;
-    fn sub(self, o: Jet) -> Jet {
-        self + (-o)
-    }
-}
-
-impl Neg for Jet {
-    type Output = Jet;
-    fn neg(self) -> Jet {
-        self * -1.0
-    }
-}
-
-impl Mul for Jet {
-    type Output = Jet;
-    fn mul(self, o: Jet) -> Jet {
-        let mut r = Jet::constant(self.v * o.v);
-        for p in 0..K {
-            r.g[p] = self.g[p] * o.v + self.v * o.g[p];
-            for q in 0..K {
-                r.h[p][q] = self.h[p][q] * o.v
-                    + o.h[p][q] * self.v
-                    + self.g[p] * o.g[q]
-                    + self.g[q] * o.g[p];
-            }
-        }
-        r
-    }
-}
-
-impl Mul<f64> for Jet {
-    type Output = Jet;
-    fn mul(self, c: f64) -> Jet {
-        let mut r = self;
-        r.v *= c;
-        for p in 0..K {
-            r.g[p] *= c;
-            for q in 0..K {
-                r.h[p][q] *= c;
-            }
-        }
-        r
-    }
-}
-
-impl Add<f64> for Jet {
-    type Output = Jet;
-    fn add(self, c: f64) -> Jet {
-        let mut r = self;
-        r.v += c;
-        r
-    }
-}
-
-impl Sub<f64> for Jet {
-    type Output = Jet;
-    fn sub(self, c: f64) -> Jet {
-        self + (-c)
-    }
-}
-
-impl Div for Jet {
-    type Output = Jet;
-    fn div(self, o: Jet) -> Jet {
-        self * o.recip()
-    }
-}
 
 // ---------------------------------------------------------------------------------------
 // The problem
@@ -197,11 +67,11 @@ struct Term {
 
 /// Where node i sits in the spline: its 4 coefficient indices and the weights of n, n', n''.
 #[derive(Clone, Copy)]
-struct Window {
-    idx: [usize; 4],
-    w0: [f64; 4],
-    w1: [f64; 4],
-    w2: [f64; 4],
+pub(crate) struct Window {
+    pub(crate) idx: [usize; 4],
+    pub(crate) w0: [f64; 4],
+    pub(crate) w1: [f64; 4],
+    pub(crate) w2: [f64; 4],
 }
 
 pub(crate) struct SplineProblem {
@@ -247,11 +117,18 @@ impl SplineProblem {
     }
 
     fn build_windows(n: usize, ds: f64, m: usize) -> Vec<Window> {
+        windows_at(n, ds, m, 0.0)
+    }
+}
+
+/// Spline windows at s = (i + shift)*ds: shift 0 for the nodes, 0.5 for segment midpoints.
+pub(crate) fn windows_at(n: usize, ds: f64, m: usize, shift: f64) -> Vec<Window> {
+    {
         let length = n as f64 * ds;
         let h = length / m as f64;
         (0..n)
             .map(|i| {
-                let t = i as f64 * ds;
+                let t = (i as f64 + shift) * ds;
                 let seg = ((t / h).floor() as usize).min(m - 1);
                 let u = (t / h - seg as f64).clamp(0.0, 1.0);
                 let b0 = bspline_basis(u);
@@ -267,7 +144,9 @@ impl SplineProblem {
             })
             .collect()
     }
+}
 
+impl SplineProblem {
     fn build_terms(&mut self) {
         let n = self.n;
         let mut terms = Vec::new();
