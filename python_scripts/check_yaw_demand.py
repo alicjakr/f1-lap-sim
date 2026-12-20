@@ -113,7 +113,11 @@ M = 734.0               # kg, as api.rs
 MU = 1.6                # as api.rs mu_lat - same grip the point mass is allowed
 WHEELBASE = 3.6         # m, estimate (2018 regulation maximum)
 FRONT_WEIGHT = 0.455    # static front weight fraction, estimate
-IZ_EST = 1100.0         # kg m^2, estimate - least certain number here
+# Perantoni & Limebeer 2014 (Vehicle System Dynamics, 'Optimal control for a Formula One car with
+# variable parameters', Table 4): Iz 450 kg m^2 for a 660 kg car, wheelbase 3.4 m. Scaled to this
+# car as Iz ~ m*L^2 (same radius of gyration per wheelbase): 450 * 734/660 * (3.6/3.4)^2 = 561.
+# Published for a 2013 car, not measured on the 2018 one -- the sweep in main() covers +-30%.
+IZ_EST = 560.0
 AERO_FRONT = 0.45       # fraction of downforce on the front axle, estimate
 RATIO_CAP = 100.0       # a demand against ~zero headroom is "impossible", not a number to average
 

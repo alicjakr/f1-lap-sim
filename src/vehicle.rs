@@ -60,8 +60,13 @@ impl VehicleParams {
             // TUM: dmu/dFz = -5e-5 per N on a tyre load; the same slope per m/s^2 of load per
             // unit mass is that times the simulated car's mass (Fz = m*N), not TUM's.
             k_axle: 5.0e-5 * MASS_KG,
-            // TUM's mux/muy: front 1.65/1.85, rear 1.95/2.15. api.rs uses 1.55/1.6 = 0.97;
-            // the two disagree and which is right is a question for step 2.
+            // Two published sources disagree: TUM's mux/muy (front 1.65/1.85, rear 1.95/2.15)
+            // give 0.89-0.91; Perantoni & Limebeer's 2013-car tyre table gives 0.97 at both of
+            // its reference loads, which is also api.rs's 1.55/1.6. Telemetry (measure_ggv.py
+            // --all, p90 braking 1.35-1.47 per unit load flat over 40-65 m/s, against apex
+            // mu_y of ~1.6-2.5) puts it at 0.6-0.95, i.e. it cannot separate the two, and both
+            // sides are lower bounds. Kept at TUM's, the 2018 car; step 2 should report lap
+            // time at 0.85 / 0.90 / 0.97 rather than treat any as settled.
             mu_lon_ratio: 0.90,
             lift_to_drag: (cza_f + cza_r) / cda,
         }
