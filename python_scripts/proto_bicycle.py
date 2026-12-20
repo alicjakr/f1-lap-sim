@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from measure_ggv import _basis, _basis_d1, _basis_d2, _design  # noqa: E402
 from fit_tyre_law import CZA_F, CZA_R, LF, LR, K_AXLE_TUM, LIFT_TO_DRAG_TUM  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -135,7 +136,7 @@ def make_solver(opti, max_iter=3000):
                  "mu_strategy": "monotone", "mu_init": 1e-3, "sb": "yes"})
 
 
-def solve_pm(tr, v0):
+def solve_pm(tr, v0, mid=False):
     """Point mass on the fixed line: the Rust MinTimeProblem without DRS or the rate cap."""
     N, ds, kappa, c_l, c_d = tr["N"], tr["ds"], tr["kappa"], tr["c_l_repo"], tr["c_d"]
     opti = ca.Opti()
@@ -149,6 +150,11 @@ def solve_pm(tr, v0):
     g_eff = G + c_l * x
     ellipse = (x * kappa / (MU_LAT_PM * g_eff)) ** 2 + ((u + c_d * x) / (MU_LON_PM * g_eff)) ** 2
     opti.subject_to(ellipse <= 1)
+    if mid:
+        x_m, u_m = 0.5 * (x + nxt(x)), 0.5 * (u + nxt(u))
+        k_m = 0.5 * (kappa + np.roll(kappa, -1))
+        g_m = G + c_l * x_m
+        opti.subject_to((x_m * k_m / (MU_LAT_PM * g_m)) ** 2 + ((u_m + c_d * x_m) / (MU_LON_PM * g_m)) ** 2 <= 1)
     opti.subject_to(u <= (P_ICE + pk) / ca.sqrt(x) - c_d * x)
     inv_v = 1 / ca.sqrt(x)
     opti.subject_to(ca.sum1(ds * 0.5 * (pk * inv_v + nxt(pk * inv_v))) <= ERS_BUDGET)
@@ -171,7 +177,7 @@ def steering_rate_limit(tr):
     return float(np.sort(rate)[int(tr["N"] * 0.99)])
 
 
-def solve_pm_free(tr, v0, pm_pk, omega):
+def solve_pm_free(tr, v0, pm_pk, omega, mid=False, out=None):
     """Point mass with a free line: the Rust RacingLineProblem (staggered xi, free curvature,
     steering-rate cap), minus DRS. The control for every bicycle comparison on the same grid."""
     N, ds, kref, c_l, c_d = tr["N"], tr["ds"], tr["kappa"], tr["c_l_repo"], tr["c_d"]
@@ -198,6 +204,10 @@ def solve_pm_free(tr, v0, pm_pk, omega):
     opti.subject_to(xi - prev(xi) - ds * (kap * 0.5 * (prev(q) + q) - kref) == 0)
     g_eff = G + c_l * x
     opti.subject_to((x * kap / (MU_LAT_PM * g_eff)) ** 2 + ((u + c_d * x) / (MU_LON_PM * g_eff)) ** 2 <= 1)
+    if mid:
+        x_m, u_m, k_m = 0.5 * (x + nxt(x)), 0.5 * (u + nxt(u)), 0.5 * (kap + nxt(kap))
+        g_m = G + c_l * x_m
+        opti.subject_to((x_m * k_m / (MU_LAT_PM * g_m)) ** 2 + ((u_m + c_d * x_m) / (MU_LON_PM * g_m)) ** 2 <= 1)
     opti.subject_to(u <= (P_ICE + pk) / ca.sqrt(x) - c_d * x)
     opti.subject_to((nxt(kap) - kap) ** 2 * x <= (omega * ds) ** 2)
     inv_v = 1 / ca.sqrt(x)
@@ -205,6 +215,87 @@ def solve_pm_free(tr, v0, pm_pk, omega):
     opti.minimize(ca.sum1(ds * q * 0.5 * (inv_v + nxt(inv_v))))
     make_solver(opti)
     sol = opti.solve()
+    if out is not None:                      # for diagnostics: hand the solution back
+        out.update(n=sol.value(nn), kappa=sol.value(kap), x=sol.value(x), xi=sol.value(xi))
+    return float(sol.value(opti.f))
+
+
+def offset_spline(tr, knot_m):
+    """Sparse (N x M) maps from B-spline coefficients c of the lateral offset to n, n', n'' at the
+    nodes, plus the reference curvature's derivative. The spline's curvature is exact, so a wiggle
+    can only exist if its knots can carry it -- unlike a free value per node, whose curvature is a
+    second difference that reads a short wiggle as much flatter than the path really is."""
+    N, ds = tr["N"], tr["ds"]
+    length = N * ds
+    m = max(int(round(length / knot_m)), 8)
+    h = length / m
+    t = np.arange(N) * ds
+    b0 = _design(t, h, m, _basis).tocsc()
+    b1 = (_design(t, h, m, _basis_d1) / h).tocsc()
+    b2 = (_design(t, h, m, _basis_d2) / h**2).tocsc()
+    kref = tr["kappa"]
+    dkref = (np.roll(kref, -1) - np.roll(kref, 1)) / (2 * ds)
+    return m, ca.DM(b0), ca.DM(b1), ca.DM(b2), dkref
+
+
+def offset_spline_mid(tr, knot_m):
+    """n and n' of the same offset spline at the segment midpoints (staggered grid)."""
+    N, ds = tr["N"], tr["ds"]
+    length = N * ds
+    m = max(int(round(length / knot_m)), 8)
+    h = length / m
+    t = (np.arange(N) + 0.5) * ds
+    return ca.DM(_design(t, h, m, _basis).tocsc()), ca.DM((_design(t, h, m, _basis_d1) / h).tocsc())
+
+
+def solve_pm_free_spline(tr, v0, pm_pk, omega, knot_m=12.0, mid=False, out=None):
+    """Point mass, free line, offset as a periodic cubic B-spline (exact path geometry).
+
+    With h = 1 - n*kref:   tan(xi) = n'/h,   q = sqrt(h^2 + n'^2)   (path length per unit s),
+    xi' = (h*n'' - n'*h')/(h^2 + n'^2) with h' = -n'*kref - n*kref',   kappa = (kref + xi')/q.
+    No xi or kappa variables, no defect equations."""
+    N, ds, kref, c_l, c_d = tr["N"], tr["ds"], tr["kappa"], tr["c_l_repo"], tr["c_d"]
+    m, b0, b1, b2, dkref = offset_spline(tr, knot_m)
+    opti = ca.Opti()
+    c = opti.variable(m)
+    opti.set_initial(c, 0.0)
+    nn, n1, n2 = b0 @ c, b1 @ c, b2 @ c
+    opti.subject_to(nn >= tr["n_right"])
+    opti.subject_to(nn <= tr["n_left"])
+
+    x0 = v0**2
+    x = opti.variable(N)
+    u = opti.variable(N)
+    pk = opti.variable(N)
+    opti.subject_to(opti.bounded(X_MIN, x, X_MAX))
+    opti.subject_to(opti.bounded(-100, u, 100))
+    opti.subject_to(opti.bounded(0, pk, P_MGUK))
+    opti.set_initial(x, x0)
+    opti.set_initial(u, 0.5 * (np.roll(x0, -1) - x0) / ds)
+    opti.set_initial(pk, pm_pk)
+
+    h = 1 - nn * kref
+    dh = -n1 * kref - nn * dkref
+    q = ca.sqrt(h**2 + n1**2)
+    xi_p = (h * n2 - n1 * dh) / (h**2 + n1**2)
+    kap = (kref + xi_p) / q
+
+    opti.subject_to(nxt(x) - x - ds * (q * u + nxt(q * u)) == 0)
+    g_eff = G + c_l * x
+    opti.subject_to((x * kap / (MU_LAT_PM * g_eff)) ** 2 + ((u + c_d * x) / (MU_LON_PM * g_eff)) ** 2 <= 1)
+    if mid:
+        x_m, u_m, k_m = 0.5 * (x + nxt(x)), 0.5 * (u + nxt(u)), 0.5 * (kap + nxt(kap))
+        g_m = G + c_l * x_m
+        opti.subject_to((x_m * k_m / (MU_LAT_PM * g_m)) ** 2 + ((u_m + c_d * x_m) / (MU_LON_PM * g_m)) ** 2 <= 1)
+    opti.subject_to(u <= (P_ICE + pk) / ca.sqrt(x) - c_d * x)
+    opti.subject_to((nxt(kap) - kap) ** 2 * x <= (omega * ds) ** 2)
+    inv_v = 1 / ca.sqrt(x)
+    opti.subject_to(ca.sum1(ds * 0.5 * (q * pk * inv_v + nxt(q * pk * inv_v))) <= ERS_BUDGET)
+    opti.minimize(ca.sum1(ds * 0.5 * (q * inv_v + nxt(q * inv_v))))
+    make_solver(opti)
+    sol = opti.solve()
+    if out is not None:
+        out.update(n=sol.value(nn), kappa=sol.value(kap), x=sol.value(x), knots=m)
     return float(sol.value(opti.f))
 
 
@@ -217,7 +308,7 @@ def vehicle_config(kind, mu_lon_ratio, iz_scale, tr):
                 phi=CZA_F / (CZA_F + CZA_R), c_l=LIFT_TO_DRAG_TUM * tr["c_d"])
 
 
-def solve_bike(tr, kind, v0, pm_pk, free, mu_lon_ratio=0.90, iz_scale=1.0, max_iter=3000, awd=False, steer_rate=1.0):
+def solve_bike(tr, kind, v0, pm_pk, free, mu_lon_ratio=0.90, iz_scale=1.0, max_iter=3000, awd=False, steer_rate=1.0, mid=False, knot_m=0.0):
     N, ds, kappa, c_d = tr["N"], tr["ds"], tr["kappa"], tr["c_d"]
     p = vehicle_config(kind, mu_lon_ratio, iz_scale, tr)
     a_f, b_r, L = LF, LR, WHEELBASE
@@ -243,26 +334,43 @@ def solve_bike(tr, kind, v0, pm_pk, free, mu_lon_ratio=0.90, iz_scale=1.0, max_i
     u = var(8.0, 120.0, v0)
     vy = var(-15.0, 15.0, 0.0)
     r = var(-1.0, 1.0, r0)
-    nn = var(tr["n_right"] if free else 0.0, tr["n_left"] if free else 0.0, 0.0)
-    xi_s = var(-1.2, 1.2, 0.0)   # heading error on the SEGMENT i -> i+1 (staggered grid, see below)
+    spline = free and knot_m > 0
+    if spline:
+        # offset = periodic cubic B-spline: n, n' exact, so the car's velocity direction (xi + beta)
+        # must equal the path direction atan2(n', h) -- xi is then algebraic, not a variable.
+        m_ctrl, b0, _, _, _ = offset_spline(tr, knot_m)
+        mid0, mid1 = offset_spline_mid(tr, knot_m)
+        coef = opti.variable(m_ctrl)
+        opti.set_initial(coef, 0.0)
+        nn = b0 @ coef
+        opti.subject_to(nn >= tr["n_right"])
+        opti.subject_to(nn <= tr["n_left"])
+        xi_s = None
+    else:
+        nn = var(tr["n_right"] if free else 0.0, tr["n_left"] if free else 0.0, 0.0)
+        xi_s = var(-1.2, 1.2, 0.0)   # heading error on the SEGMENT i -> i+1 (staggered grid, see below)
     dl = var(-0.4, 0.4, dl0)
     ddl = var(-steer_rate, steer_rate, 0.0)
     fxf = var(-150.0, 80.0 if awd else 0.0, fxf0)
     fxr = var(-150.0, 80.0, fxr0)
     pk = var(0.0, P_MGUK, pm_pk)
 
-    # loads and tyre forces, per unit mass
-    ax_net = fxf + fxr - c_d * u**2
-    transfer = p["h"] / L * ax_net
-    aero = p["c_l"] * u**2
-    nf = nf0 + p["phi"] * aero - transfer
-    nr = nr0 + (1 - p["phi"]) * aero + transfer
-    pyf = (p["mu0"] - p["k"] * (nf - nf0)) * nf
-    pyr = (p["mu0"] - p["k"] * (nr - nr0)) * nr
-    alpha_f = dl - ca.atan2(vy + a_f * r, u)
-    alpha_r = -ca.atan2(vy - b_r * r, u)
-    fyf = pyf * ca.sin(TYRE_C * ca.atan(TYRE_B * alpha_f))
-    fyr = pyr * ca.sin(TYRE_C * ca.atan(TYRE_B * alpha_r))
+    def tyres(u, vy, r, dl, fxf, fxr):
+        """Axle loads, peak forces, slip angles and lateral forces, per unit mass, at any state."""
+        ax_net = fxf + fxr - c_d * u**2
+        transfer = p["h"] / L * ax_net
+        aero = p["c_l"] * u**2
+        nf = nf0 + p["phi"] * aero - transfer
+        nr = nr0 + (1 - p["phi"]) * aero + transfer
+        pyf = (p["mu0"] - p["k"] * (nf - nf0)) * nf
+        pyr = (p["mu0"] - p["k"] * (nr - nr0)) * nr
+        alpha_f = dl - ca.atan2(vy + a_f * r, u)
+        alpha_r = -ca.atan2(vy - b_r * r, u)
+        fyf = pyf * ca.sin(TYRE_C * ca.atan(TYRE_B * alpha_f))
+        fyr = pyr * ca.sin(TYRE_C * ca.atan(TYRE_B * alpha_r))
+        return nf, nr, pyf, pyr, alpha_f, alpha_r, fyf, fyr
+
+    nf, nr, pyf, pyr, alpha_f, alpha_r, fyf, fyr = tyres(u, vy, r, dl, fxf, fxr)
 
     # equations of motion
     fy_f_body = fyf * ca.cos(dl) + fxf * ca.sin(dl)
@@ -273,21 +381,34 @@ def solve_bike(tr, kind, v0, pm_pk, free, mu_lon_ratio=0.90, iz_scale=1.0, max_i
     # Heading lives on segments, not nodes. With xi on the nodes and trapezoid collocation, an
     # alternating +A/-A pattern in dn/ds has a segment-average of exactly zero, so n never has to
     # move to pay for it: the odd-even null space DISCUSSION.md V6/V7 found and cured the same way.
+    um, vm = 0.5 * (u + nxt(u)), 0.5 * (vy + nxt(vy))
+    k_next = np.roll(kappa, -1)
+    if spline:
+        k_mid = 0.5 * (kappa + k_next)
+        h_mid = 1 - (mid0 @ coef) * k_mid
+        xi_s = ca.atan2((mid1 @ coef), h_mid) - ca.atan2(vm, um)   # path direction - sideslip
     xi_n = 0.5 * (xi_s + prev(xi_s))
     sdot = (u * ca.cos(xi_n) - vy * ca.sin(xi_n)) / (1 - nn * kappa)
     for state, dot in ((u, u_dot), (vy, vy_dot), (r, r_dot), (dl, ddl)):
         d = dot / sdot
         opti.subject_to(nxt(state) - state - ds * 0.5 * (d + nxt(d)) == 0)
-    k_next = np.roll(kappa, -1)
-    um, vm = 0.5 * (u + nxt(u)), 0.5 * (vy + nxt(vy))
-    h_m = 1 - 0.5 * (nn * kappa + nxt(nn) * k_next)
-    dn_ds = (um * ca.sin(xi_s) + vm * ca.cos(xi_s)) * h_m / (um * ca.cos(xi_s) - vm * ca.sin(xi_s))
-    opti.subject_to(nxt(nn) - nn - ds * dn_ds == 0)                      # offset, per segment
+    if not spline:
+        h_m = 1 - 0.5 * (nn * kappa + nxt(nn) * k_next)
+        dn_ds = (um * ca.sin(xi_s) + vm * ca.cos(xi_s)) * h_m / (um * ca.cos(xi_s) - vm * ca.sin(xi_s))
+        opti.subject_to(nxt(nn) - nn - ds * dn_ds == 0)                  # offset, per segment
     opti.subject_to(xi_s - prev(xi_s) - ds * (r / sdot - kappa) == 0)   # heading, per node
 
     # per-axle friction ellipse against the longitudinal force, power, budget
     opti.subject_to((fxf / (p["ratio"] * pyf)) ** 2 + (fyf / pyf) ** 2 <= 1)
     opti.subject_to((fxr / (p["ratio"] * pyr)) ** 2 + (fyr / pyr) ** 2 <= 1)
+    if mid:
+        # The same constraint halfway along every segment, on the linearly interpolated state:
+        # exactly what the trapezoid collocation implies between nodes. Without it the ellipse is
+        # enforced only where the solver chooses to put its low-demand phase (DISCUSSION.md V13).
+        avg = lambda v: 0.5 * (v + nxt(v))  # noqa: E731
+        _, _, pyf_m, pyr_m, _, _, fyf_m, fyr_m = tyres(*(avg(v) for v in (u, vy, r, dl, fxf, fxr)))
+        opti.subject_to((avg(fxf) / (p["ratio"] * pyf_m)) ** 2 + (fyf_m / pyf_m) ** 2 <= 1)
+        opti.subject_to((avg(fxr) / (p["ratio"] * pyr_m)) ** 2 + (fyr_m / pyr_m) ** 2 <= 1)
     opti.subject_to((fxr + fxf) * u <= P_ICE + pk if awd else fxr * u <= P_ICE + pk)
     inv = 1 / sdot
     opti.subject_to(ca.sum1(ds * 0.5 * (pk * inv + nxt(pk * inv))) <= ERS_BUDGET)
@@ -337,6 +458,10 @@ def main():
     ap.add_argument("--awd", action="store_true", help="let the front axle drive too (the point mass implicitly does)")
     ap.add_argument("--steer-rate", type=float, default=1.0,
                     help="road-wheel steer-rate bound, rad/s. An ESTIMATE (~0.8 for a driver turning 90 deg of wheel in 0.2 s); sweep it")
+    ap.add_argument("--mid", action="store_true",
+                    help="also enforce every friction ellipse at segment midpoints (point mass and bicycle)")
+    ap.add_argument("--knot", type=float, default=0.0,
+                    help="offset B-spline knot spacing in m (0 = one free value per node, the old formulation); 12 = repo's centreline resolution")
     ap.add_argument("--kinds", nargs="+", default=["structure", "vehicle"])
     ap.add_argument("--rust", action="store_true", help="also run the Rust solver (fixed, racing, pinned 1 cm)")
     args = ap.parse_args()
@@ -349,14 +474,15 @@ def main():
     v0 = two_pass(tr)
     pm_rows = {}
     t0 = time.time()
-    t_pm, v_pm, pk_pm = solve_pm(tr, v0)
+    t_pm, v_pm, pk_pm = solve_pm(tr, v0, mid=args.mid)
     print(f"point mass, fixed line (CasADi)        {t_pm:8.3f} s   [{time.time() - t0:.0f}s]")
 
     omega = steering_rate_limit(tr)
     for label, pin in (("free", None), ("tracked (+-1 cm)", 0.01)):
         trk = load_track(slug, args.spacing, pin=pin) if pin else tr
         t0 = time.time()
-        pm_t = solve_pm_free(trk, v_pm, pk_pm, omega)
+        pm_t = (solve_pm_free_spline(trk, v_pm, pk_pm, omega, args.knot, mid=args.mid) if args.knot > 0
+                else solve_pm_free(trk, v_pm, pk_pm, omega, mid=args.mid))
         pm_rows[label] = pm_t
         print(f"point mass {label:17s}                {pm_t:8.3f} s   [{time.time() - t0:.0f}s]  (rate cap {omega:.3f})")
     rows = {}
@@ -365,7 +491,7 @@ def main():
             trk = load_track(slug, args.spacing, pin=pin) if pin else tr
             t0 = time.time()
             res = solve_bike(trk, kind, v_pm, pk_pm, True, args.mu_lon_ratio, args.iz_scale,
-                             awd=args.awd, steer_rate=args.steer_rate)
+                             awd=args.awd, steer_rate=args.steer_rate, mid=args.mid, knot_m=args.knot)
             rows[(kind, label)] = res
             flag = "" if res["ok"] else f"   ** {res['status']} **"
             print(f"bicycle {kind:9s} {label:17s}      {res['time']:8.3f} s   [{time.time() - t0:.0f}s, {res['iters']} it]{flag}")

@@ -62,7 +62,7 @@ pub fn total_length(points: &[Point], t: &[f64]) -> f64 {
 // velocity solver had before it was made to run over padded laps.
 
 // Uniform cubic B-spline blending weights and derivatives, for local parameter u in [0,1).
-fn bspline_basis(u: f64) -> [f64; 4] {
+pub(crate) fn bspline_basis(u: f64) -> [f64; 4] {
     let u2 = u * u;
     let u3 = u2 * u;
     [
@@ -73,7 +73,7 @@ fn bspline_basis(u: f64) -> [f64; 4] {
     ]
 }
 
-fn bspline_basis_d1(u: f64) -> [f64; 4] {
+pub(crate) fn bspline_basis_d1(u: f64) -> [f64; 4] {
     [
         -(1.0 - u).powi(2) / 2.0,
         (3.0 * u * u - 4.0 * u) / 2.0,
@@ -82,7 +82,7 @@ fn bspline_basis_d1(u: f64) -> [f64; 4] {
     ]
 }
 
-fn bspline_basis_d2(u: f64) -> [f64; 4] {
+pub(crate) fn bspline_basis_d2(u: f64) -> [f64; 4] {
     [1.0 - u, 3.0 * u - 2.0, -3.0 * u + 1.0, u]
 }
 

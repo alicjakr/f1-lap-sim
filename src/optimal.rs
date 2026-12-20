@@ -89,7 +89,7 @@ pub struct SolveInputs<'a> {
 /// Deployment to start the solve from: the constant power that spends exactly the budget
 /// over the warm-start lap (energy = power * time, so p = E / T), so Ipopt begins inside
 /// the budget instead of three times over it.
-fn initial_deployment(v_init: &[f64], ds: f64, budget: f64, p_mguk: f64) -> f64 {
+pub(crate) fn initial_deployment(v_init: &[f64], ds: f64, budget: f64, p_mguk: f64) -> f64 {
     if !budget.is_finite() {
         return p_mguk;
     }
@@ -97,7 +97,7 @@ fn initial_deployment(v_init: &[f64], ds: f64, budget: f64, p_mguk: f64) -> f64 
     (budget / lap_time).min(p_mguk)
 }
 
-fn check_status(status: SolveStatus) -> Result<(), String> {
+pub(crate) fn check_status(status: SolveStatus) -> Result<(), String> {
     match status {
         SolveStatus::SolveSucceeded | SolveStatus::SolvedToAcceptableLevel => Ok(()),
         other => Err(format!("Ipopt did not converge: {:?}", other)),

@@ -105,5 +105,35 @@ fn main() {
         return;
     }
 
+    if mode == "splineline" {
+        // Racing line with the offset as a B-spline (knots every `knot` m, argv[4], default 12).
+        let knot: f64 = env::args().nth(4).and_then(|s| s.parse().ok()).unwrap_or(12.0);
+        let (bound_s, mut n_left, mut n_right) =
+            track::load_boundaries(Path::new(&format!("data/{}_track_boundaries.csv", track_slug))).unwrap();
+        // Optional argv[5]: clamp the corridor to +-pin metres, to measure the weave (the gain
+        // a line takes from a corridor too narrow to be worth anything).
+        if let Some(pin) = env::args().nth(5).and_then(|s| s.parse::<f64>().ok()) {
+            n_left.iter_mut().for_each(|v| *v = v.min(pin));
+            n_right.iter_mut().for_each(|v| *v = v.max(-pin));
+        }
+        let (coarse_curvature, coarse_ds) = optimal::coarsen_periodic(&curvature, ds, spacing);
+        let omega_max = api::steering_rate_limit(&track_slug, &coarse_curvature, coarse_ds);
+        let inputs = optimal::SolveInputs {
+            curvature: &curvature,
+            full_ds: ds,
+            params: &parameters,
+            spacing,
+            drs_s: &drs_s,
+            drs_open: &drs_open,
+            omega_max,
+            ers_budget: Some(api::ERS_BUDGET_J_PER_KG),
+        };
+        let sol = f1_lap_sim::spline_line::solve_racing_line_spline(&inputs, &bound_s, &n_left, &n_right, knot)
+            .unwrap_or_else(|e| panic!("{}", e));
+        let max_n = sol.n_profile.iter().fold(0.0_f64, |a, n| a.max(n.abs()));
+        println!("Lap time (spline racing line, {} m knots): {:.3}s, max |n| = {:.2} m", knot, sol.lap_time, max_n);
+        return;
+    }
+
     panic!("unrecognized mode {:?} -- expected \"optimal\" or \"racingline\"", mode);
 }
